@@ -63,10 +63,11 @@ sync_file() {
 SYNCED=0
 
 # --- 1. Dependencies ---
-# Nothing here blocks deployment. The core (SAM OSK, tablet mode, touch
-# cursor, bar widget) needs only packages a stock Omarchy already ships
-# (wtype, python-gobject, gtk4-layer-shell, jq). Two features are
-# OPTIONAL and switch on by themselves once their package is present
+# Nothing here blocks deployment. The core (SAM OSK, tablet mode, bar
+# widget) needs only packages a stock Omarchy already ships (wtype,
+# python-gobject, gtk4-layer-shell, jq). The double-tap cursor needs
+# 'input' group membership (never changed by this installer). Two
+# features are OPTIONAL and switch on by themselves once their package is present
 # (tablet-services.sh, run here and on every shell load):
 #   auto-rotate  <- iio-sensor-proxy (official repo; a Dell Latitude 5290
 #                   2-in-1 shipped without it, 2026-11-03)
@@ -91,12 +92,14 @@ if (( ${#MISSING[@]} > 0 )); then
       || echo "WARN: pacman install failed — features needing ${MISSING[*]} stay off"
   fi
 fi
+if ! id -nG | tr ' ' '\n' | grep -qx input; then
+  echo "INFO: double-tap cursor and gestures need 'input' group membership (they read"
+  echo "      the raw touchscreen node): sudo usermod -aG input $(id -un), then log out"
+  echo "      and back in. Tradeoff: every process you run can then read raw input,"
+  echo "      keystrokes included (README → Optional features). They stay off until then."
+fi
 if command -v lisgd >/dev/null 2>&1; then
   ok "lisgd present"
-  if ! id -nG | tr ' ' '\n' | grep -qx input; then
-    echo "INFO: gestures also need 'input' group membership (lisgd reads the raw"
-    echo "      touchscreen node): sudo usermod -aG input $(id -un), then log out and back in."
-  fi
 else
   echo "INFO: lisgd not installed — touch gestures stay off (optional)."
   echo "      To enable them, install it yourself (AUR, e.g. 'yay -S lisgd');"
@@ -111,7 +114,7 @@ for s in tablet-mode.sh tablet-modwait.py tablet-auto-exit.py touch-gestures.sh 
          custom-kbd.py custom-kbd-toggle.sh squeekboard-toggle.sh wvkbd-toggle.sh \
          tablet-verify.sh tablet-verify-interactive.sh tablet-devices.sh \
          page-switch.sh tablet-companion-uninstall.sh keybindings-apply.sh keybindings-set.sh \
-         tablet-services.sh; do
+         keybindings-lib.sh tablet-services.sh; do
   src=""
   [[ -f "$REPO/tablet/$s" ]] && src="$REPO/tablet/$s"
   [[ -f "$REPO/kbd/$s" ]] && src="$REPO/kbd/$s"
@@ -137,7 +140,7 @@ systemctl --user daemon-reload
 RESTART_ARG=""
 (( SYNCED )) && RESTART_ARG="--restart"
 "$HYPR/scripts/tablet-services.sh" $RESTART_ARG \
-  || { echo "FATAL: core service touch-cursor.service is not active"; exit 1; }
+  || { echo "FATAL: a tablet service could not be enabled (see WARN above)"; exit 1; }
 cp "$REPO/hooks/tablet-verify.hook" "$HOOKDIR/tablet-verify.hook" \
   && chmod +x "$HOOKDIR/tablet-verify.hook" && ok "post-update hook (report-only)"
 
@@ -168,8 +171,10 @@ luac -p "$HYPR/tablet-devices.lua" 2>/dev/null && ok "tablet-devices.lua generat
 # User override template — created once, never overwritten.
 if [[ ! -f "$HYPR/tablet-devices.conf" ]]; then
   cat > "$HYPR/tablet-devices.conf" <<EOF
-# tablet-companion device overrides (sourced after auto-detection; wins).
+# tablet-companion device overrides (read after auto-detection; wins).
 # Uncomment and pin names if auto-detection guesses wrong on your hardware.
+# Plain KEY="value" lines only — this file is parsed, not run as shell.
+# Names may use only A-Z a-z 0-9 . _ : - (anything else is ignored).
 # Find names with: hyprctl devices   /   grep -i finger /proc/bus/input/devices
 # TABLET_FINGER="wacom-hid-5272-finger"
 # TABLET_OUTPUT="eDP-1"
@@ -192,14 +197,26 @@ else
     || { echo "FATAL: hyprland.lua broke syntax check — restore the .bak"; exit 1; }
 fi
 
-if grep -qE '^[[:space:]]*o\.bind.*tablet-mode\.sh toggle' "$HYPR/bindings.lua"; then
-  skip "bindings.lua tablet binds present"
+# The plugin owns only its marker-delimited block in bindings.lua
+# (keybindings-apply.sh backs the file up before every write).
+source "$HYPR/scripts/keybindings-lib.sh"
+if grep -qxF -e "$KB_BEGIN" "$HYPR/bindings.lua"; then
+  skip "bindings.lua tablet binds present (managed block)"
+elif kb_has_block "$HYPR/bindings.lua"; then
+  # 0.3.6 and older wrote unmarked lines: move exactly those into the block.
+  if "$HYPR/scripts/keybindings-apply.sh"; then
+    ok "bindings.lua tablet binds moved into the managed block"
+  else
+    echo "FATAL: keybindings-apply.sh failed — bindings.lua left unchanged"
+    exit 1
+  fi
+elif grep -qE '^[[:space:]]*o\.bind.*tablet-mode\.sh toggle' "$HYPR/bindings.lua"; then
+  skip "bindings.lua has your own tablet binds (not adding ours)"
 else
-  bak "$HYPR/bindings.lua"
   if "$HYPR/scripts/keybindings-apply.sh"; then
     ok "bindings.lua tablet binds added (from tablet-keybindings.conf)"
   else
-    echo "FATAL: keybindings-apply.sh failed — restore the .bak manually, then re-run"
+    echo "FATAL: keybindings-apply.sh failed — bindings.lua left unchanged"
     exit 1
   fi
 fi

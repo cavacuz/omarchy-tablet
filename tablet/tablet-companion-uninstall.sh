@@ -14,8 +14,18 @@ UNITDIR="$HOME/.config/systemd/user"
 HOOKDIR="$HOME/.config/omarchy/hooks/post-update.d"
 STATE="$HOME/.local/state/omarchy/toggles/hypr"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tablet-companion"
+DEPLOY_DIR="$HOME/.local/state/omarchy-tablet"
 
 say() { echo "-- $1"; }
+
+# Load the keybinding-block helpers now: step 4 deletes the installed copy.
+KB_LIB=""
+for _c in "$(dirname "${BASH_SOURCE[0]}")/keybindings-lib.sh" \
+          "$HOME/.config/omarchy/plugins/cavacuz.tablet/tablet/keybindings-lib.sh"; do
+  [[ -f $_c ]] && { KB_LIB=$_c; break; }
+done
+# shellcheck source=tablet/keybindings-lib.sh
+[[ -n $KB_LIB ]] && source "$KB_LIB"
 
 # 1. Stop + disable + remove the units
 say "units"
@@ -41,7 +51,7 @@ for f in tablet-mode.sh tablet-modwait.py tablet-auto-exit.py touch-gestures.sh 
          custom-kbd.py custom-kbd-toggle.sh squeekboard-toggle.sh wvkbd-toggle.sh \
          tablet-verify.sh tablet-verify-interactive.sh tablet-devices.sh \
          page-switch.sh tablet-companion-uninstall.sh keybindings-apply.sh keybindings-set.sh \
-         tablet-services.sh; do
+         keybindings-lib.sh tablet-services.sh; do
   rm -f "$SCRIPTS/$f"
 done
 # Remove ONLY the layout this plugin installs (en.json). rmdir then drops
@@ -55,9 +65,15 @@ else
   echo "  note: kbd-layouts is a symlink — left untouched, no deletion"
 fi
 rm -rf "$LOG_DIR"
+# Deploy marker: left behind, a later reinstall of the same version would
+# skip install.sh and find no units (issue #1).
+rm -rf "$DEPLOY_DIR"
+# Logs written by 0.3.6 and older into Omarchy's shared state dir.
+rm -f "$HOME/.local/state/omarchy/touch-cursor.log" \
+      "$HOME/.local/state/omarchy/auto-rotate.log"
 rm -f "$HYPR/tablet.lua" "$HYPR/tablet-devices.lua"
 rm -f "$STATE/osk-backend" "$STATE/tablet-mode-on" "$STATE/touch-off" \
-      "$STATE/tablet-draw-on"
+      "$STATE/tablet-draw-on" "$STATE/rotate-lock"
 echo "  files removed; only kbd-layouts/en.json was our layout (dir kept if non-empty)"
 echo "  note: .bak backups are kept (your restore path)"
 echo "  note: kept user-editable state — remove manually if wanted:"
@@ -80,29 +96,29 @@ if [[ -f "$HYPR/hyprland.lua" ]] && grep -qE '^[[:space:]]*require\("hypr\.table
   echo "  removed: hypr.tablet require"
 fi
 
-if [[ -f "$HYPR/bindings.lua" ]] && grep -q 'tablet-mode.sh toggle' "$HYPR/bindings.lua"; then
-  bak "$HYPR/bindings.lua"
-  # Surgical strip (same patterns as keybindings-apply.sh): drop only the
-  # marker comment and our own binding lines. NEVER a sed range — the block
-  # is not guaranteed to be last, and an unclosed range would eat every
-  # user binding below it.
-  TMP=$(mktemp)
-  awk '/^-- Tablet mode \+ OSK / ||
-       /tablet-mode\.sh toggle/ ||
-       /osk-toggle\.sh/ ||
-       /touch-toggle\.sh toggle/ { next }
-       { print }' "$HYPR/bindings.lua" > "$TMP"
-  if ! luac -p "$TMP" 2>/dev/null; then
-    echo "  WARN: bindings.lua fails syntax check after strip — restoring the backup"
-    rm -f "$TMP"
-    LATEST=$(ls -t "$HYPR"/bindings.lua.uninstall-backup.* | head -n 1)
-    cp "$LATEST" "$HYPR/bindings.lua"
-  else
-    mv "$TMP" "$HYPR/bindings.lua"
-    if grep -q 'tablet-mode.sh toggle' "$HYPR/bindings.lua"; then
-      echo "  WARN: some tablet binds remain outside the known block — see the .bak"
+if [[ -f "$HYPR/bindings.lua" ]]; then
+  if [[ -z $KB_LIB ]]; then
+    echo "  WARN: keybindings-lib.sh not found — bindings.lua left as is;"
+    echo "        delete the 'tablet-companion keybindings' block by hand"
+  elif kb_has_block "$HYPR/bindings.lua"; then
+    bak "$HYPR/bindings.lua"
+    # Drops only the BEGIN..END block (or, for files from 0.3.6 and
+    # older, only the exact lines those versions generated). Lines you
+    # wrote yourself are kept, even if they call the same scripts.
+    TMP=$(mktemp "$HYPR/bindings.lua.tmp.XXXXXX")
+    chmod --reference="$HYPR/bindings.lua" "$TMP" 2>/dev/null || chmod 644 "$TMP"
+    if ! kb_strip "$HYPR/bindings.lua" >"$TMP"; then
+      echo "  WARN: bindings.lua has a BEGIN marker without END — left unchanged"
+      rm -f "$TMP"
+    elif ! luac -p "$TMP" 2>/dev/null; then
+      echo "  WARN: bindings.lua would fail the syntax check after the strip — left unchanged"
+      rm -f "$TMP"
     else
+      mv -f "$TMP" "$HYPR/bindings.lua"
       echo "  removed: tablet binds block"
+      if grep -qE '^[[:space:]]*o\.bind.*(tablet-mode\.sh|osk-toggle\.sh|touch-toggle\.sh)' "$HYPR/bindings.lua"; then
+        echo "  note: bindings.lua still has your own binds calling the removed scripts — left untouched"
+      fi
     fi
   fi
 fi

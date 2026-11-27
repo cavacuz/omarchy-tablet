@@ -26,13 +26,25 @@
 # NOTE 2026-09-05: 4-finger L/R window focus was tried and reverted —
 # awkward to perform, conflicts with in-app touch (file manager); tap
 # the target window to focus it instead (direct manipulation).
-# Safe no-op if lisgd is not installed yet.
+# Exits 77 (no restart) if lisgd is not installed yet.
 # NOTE: lisgd reads this file once at startup. After editing, restart it:
 #   pkill -x lisgd && setsid -f ~/.config/hypr/scripts/touch-gestures.sh
 # (autostart only runs it at login, `hyprctl reload` does NOT refresh it.)
 set -u
 
-command -v lisgd >/dev/null 2>&1 || exit 0
+# Exit codes (lisgd-gestures.service: RestartPreventExitStatus=77):
+#   0   no touch node right now (suspend/resume re-enumeration) — systemd
+#       retries until it is back
+#   77  cannot work until the user acts (lisgd missing, node unreadable
+#       without 'input' group) — systemd stops retrying; tablet-services.sh
+#       starts the unit again on the next shell load
+STATE_PRIV="${XDG_STATE_HOME:-$HOME/.local/state}/tablet-companion"
+NOTIFIED="$STATE_PRIV/gestures-no-access.notified"
+
+if ! command -v lisgd >/dev/null 2>&1; then
+  echo "touch-gestures: lisgd not installed — gestures off" >&2
+  exit 77
+fi
 # NOTE: device checks run BEFORE the pkill below, so a failed start never
 # kills a working daemon (seen 2026-09-05: don't murder the old mapping
 # when the finger node is momentarily unreadable).
@@ -61,8 +73,19 @@ done < /proc/bus/input/devices
 
 [ -n "${EVENT:-}" ] || exit 0
 DEV="/dev/input/$EVENT"
-# Needs input-group membership (takes effect on next login). Fail silent until then.
-[ -r "$DEV" ] || exit 0
+# Needs input-group membership (takes effect on next login). Say so once
+# (journal + one notification), then stop: retrying cannot fix it.
+if [ ! -r "$DEV" ]; then
+  echo "touch-gestures: cannot read $DEV — needs 'input' group membership (README → Optional features)" >&2
+  if [ ! -e "$NOTIFIED" ] && [ ! -L "$STATE_PRIV" ]; then
+    mkdir -p "$STATE_PRIV" && chmod 700 "$STATE_PRIV" && : >"$NOTIFIED"
+    { omarchy-notification-send -u normal "Tablet gestures are off" \
+        "Cannot read the touchscreen: add yourself to the 'input' group (see the Tablet Companion README)." \
+      || notify-send "Tablet gestures are off" "Cannot read the touchscreen: needs 'input' group membership."; } >/dev/null 2>&1 || true
+  fi
+  exit 77
+fi
+rm -f "$NOTIFIED" 2>/dev/null || true
 
 # All checks passed — now safe to replace any running daemon.
 pkill -x lisgd 2>/dev/null || true

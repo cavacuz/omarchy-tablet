@@ -88,11 +88,41 @@ tablet_detect() {
 
   # User overrides always win (pin names on unusual hardware). Re-applied
   # on every detect so lazy re-detection never clobbers a pinned name.
+  # Parsed, never sourced: only KEY=value / KEY="value" lines for the
+  # four known keys are read, so the file cannot run shell code.
   local _override="$HOME/.config/hypr/tablet-devices.conf"
-  # shellcheck source=/dev/null  # path is dynamic by design
-  [[ -f $_override ]] && source "$_override"
+  if [[ -f $_override ]]; then
+    local _line _key _val
+    while IFS= read -r _line || [[ -n $_line ]]; do
+      [[ $_line =~ ^[[:space:]]*(TABLET_FINGER|TABLET_OUTPUT|TABLET_KBD|TABLET_PAD)=(.*)$ ]] || continue
+      _key=${BASH_REMATCH[1]}
+      _val=${BASH_REMATCH[2]}
+      _val=${_val%%[[:space:]]#*}          # trailing comment
+      _val=${_val%"${_val##*[![:space:]]}"} # trailing whitespace
+      if [[ $_val =~ ^\"(.*)\"$ || $_val =~ ^\'(.*)\'$ ]]; then
+        _val=${BASH_REMATCH[1]}
+      fi
+      printf -v "$_key" '%s' "$_val"
+    done <"$_override"
+  fi
+
+  # Every name below is interpolated into `hyprctl eval` Lua strings and
+  # the generated tablet-devices.lua: allow only the characters real
+  # device/output names use. Anything else is dropped (treated as absent).
+  local _v
+  for _v in TABLET_FINGER TABLET_OUTPUT TABLET_KBD TABLET_PAD; do
+    if [[ -n ${!_v} ]] && ! tablet_valid_name "${!_v}"; then
+      echo "tablet-devices: ignoring invalid $_v value (allowed: A-Z a-z 0-9 . _ : -)" >&2
+      printf -v "$_v" '%s' ""
+    fi
+  done
 
   export TABLET_FINGER TABLET_FINGER_KERNEL TABLET_KBD TABLET_PAD TABLET_OUTPUT
+}
+
+# Device / output names: letters, digits, '.', '_', ':', '-' only.
+tablet_valid_name() {
+  [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]
 }
 
 # Best-effort detect at source time; consumers in boot-time services

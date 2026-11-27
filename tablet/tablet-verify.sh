@@ -101,17 +101,18 @@ else
 fi
 
 # --- 3.6 Optional features (INFO only — never FAIL; they switch on by
-# themselves once the package is present, via tablet-services.sh) ---
+# themselves once the requirement is met, via tablet-services.sh) ---
+IN_INPUT=0
+if id -nG | tr ' ' '\n' | grep -qx input; then
+  IN_INPUT=1
+  pass "input group active (double-tap cursor + gestures can read the touchscreen)"
+elif id -nG "$(id -un)" 2>/dev/null | tr ' ' '\n' | grep -qx input; then
+  echo "INFO: added to the 'input' group but this session predates it — log out and back in (double-tap cursor + gestures off)"
+else
+  echo "INFO: not in the 'input' group — double-tap cursor + gestures off; sudo usermod -aG input $(id -un), then log out and back in (README → Optional features)"
+fi
 if command -v lisgd >/dev/null 2>&1; then
   pass "lisgd present"
-  # lisgd reads the raw touchscreen node (root:input 0660).
-  if id -nG | tr ' ' '\n' | grep -qx input; then
-    pass "input group active (gestures on)"
-  elif id -nG "$(id -un)" 2>/dev/null | tr ' ' '\n' | grep -qx input; then
-    echo "INFO: added to the 'input' group but this session predates it — log out and back in (gestures off)"
-  else
-    echo "INFO: not in the 'input' group — gestures off; sudo usermod -aG input $(id -un), then log out and back in"
-  fi
 else
   echo "INFO: lisgd not installed — gestures off (optional; AUR, e.g. 'yay -S lisgd')"
 fi
@@ -132,21 +133,39 @@ if command -v omarchy >/dev/null 2>&1 && \
   echo "      omarchy plugin disable io.github.dragosol.better-displays-pro"
 fi
 
-# --- 4. Systemd units enabled (optional units only when their dep exists) ---
-for entry in touch-cursor.service: auto-rotate.service:monitor-sensor lisgd-gestures.service:lisgd; do
-  u=${entry%%:*}; need=${entry#*:}
-  if [[ -n $need ]] && ! command -v "$need" >/dev/null 2>&1; then
-    continue
-  fi
-  # Gestures stay off until the input group is active (see 3.6).
-  if [[ $need == lisgd ]] && ! id -nG | tr ' ' '\n' | grep -qx input; then
-    continue
-  fi
-  if systemctl --user is-enabled "$u" >/dev/null 2>&1; then
-    pass "unit enabled $u"
+# --- 4. Services: enabled AND running AND able to read the device ---
+# (0.3.6 and older checked only is-enabled, so a unit stuck on a
+# permission error still reported ALL GREEN — issue #1.)
+# The touchscreen node the services read (same match as touch-cursor.py).
+TOUCH_NODE=$(awk '/^N:/{n=tolower($0)} /^H:/{ if ((n ~ /finger|touchscreen/) && n !~ /touchpad/ && match($0, /event[0-9]+/)) { print "/dev/input/" substr($0, RSTART, RLENGTH); exit } n="" }' /proc/bus/input/devices 2>/dev/null)
+if [[ -n $TOUCH_NODE && $IN_INPUT -eq 1 ]]; then
+  if [[ -r $TOUCH_NODE ]]; then
+    pass "touchscreen readable: $TOUCH_NODE"
   else
-    fail "unit not enabled: $u"
+    fail "touchscreen not readable: $TOUCH_NODE (ls -l it; expected group 'input', mode 0660)"
   fi
+fi
+for entry in touch-cursor.service:@input auto-rotate.service:monitor-sensor "lisgd-gestures.service:lisgd @input"; do
+  u=${entry%%:*}; need=${entry#*:}
+  skip_unit=0
+  for n in $need; do
+    if [[ $n == @input ]]; then (( IN_INPUT )) || skip_unit=1
+    elif ! command -v "$n" >/dev/null 2>&1; then skip_unit=1
+    fi
+  done
+  (( skip_unit )) && continue   # requirement unmet: off on purpose (3.6)
+  if ! systemctl --user is-enabled "$u" >/dev/null 2>&1; then
+    fail "unit not enabled: $u (run ~/.config/hypr/scripts/tablet-services.sh)"
+    continue
+  fi
+  state=$(systemctl --user is-active "$u" 2>/dev/null)
+  case $state in
+    active) pass "unit running $u" ;;
+    activating)
+      # lisgd-gestures retries while the touch node is briefly absent.
+      echo "WARN: $u is restarting (journalctl --user -u $u)" ;;
+    *) fail "unit enabled but $state: $u (journalctl --user -u $u)" ;;
+  esac
 done
 
 # --- 5. Bar toggle placement (warn-only: user may move it deliberately) ---

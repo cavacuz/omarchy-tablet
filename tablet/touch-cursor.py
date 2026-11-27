@@ -17,7 +17,8 @@ import sys
 import time
 
 HOME = os.path.expanduser("~")
-LOG = HOME + "/.local/state/omarchy/touch-cursor.log"
+
+
 def _safe_crash_log(name):
     """Owner-only private log dir; kills any symlink/non-regular file at
     the log path before open() — never shared /tmp (symlink/truncation
@@ -37,6 +38,15 @@ def _safe_crash_log(name):
 
 
 CRASH_LOG = _safe_crash_log("touch-cursor-crash.log")
+# Private, size-capped activity log (0.3.6 and older appended without a
+# limit to ~/.local/state/omarchy/touch-cursor.log — issue #1).
+LOG = _safe_crash_log("touch-cursor.log")
+LOG_MAX = 512 * 1024  # bytes; one rotated copy (.1) is kept
+
+# Exit status that tells systemd not to restart (RestartPreventExitStatus
+# in touch-cursor.service): the device is unreadable until the user joins
+# the 'input' group, so retrying only fills the journal.
+EXIT_NO_ACCESS = 77
 
 EV_FMT = "llHHi"  # kernel input_event: value is SIGNED (__s32)
 EV_SIZE = struct.calcsize(EV_FMT)
@@ -51,10 +61,28 @@ RADIUS_UNITS = 450  # ~3% of panel diagonal
 
 def log(msg):
     try:
-        with open(LOG, "a") as f:
+        try:
+            if os.path.getsize(LOG) > LOG_MAX:
+                os.replace(LOG, LOG + ".1")
+        except OSError:
+            pass
+        fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT
+                     | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a") as f:
             f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
     except OSError:
         pass
+
+
+def notify(title, body):
+    for cmd in (["omarchy-notification-send", "-u", "normal", title, body],
+                ["notify-send", title, body]):
+        try:
+            if subprocess.run(cmd, capture_output=True,
+                              timeout=5).returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            continue
 
 
 def resolve_sig():
@@ -313,30 +341,55 @@ def watch(fd, xmax, ymax):
 
 
 def main():
+    last_err = None
+    delay = 5
     while True:
         node = find_finger()
         if not node:
-            time.sleep(5)
-            continue
-        try:
-            fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
-            _, xmax = abs_range(fd, ABS_X)
-            _, ymax = abs_range(fd, ABS_Y)
-            log(f"listening {node} xmax={xmax} ymax={ymax}")
-            watch(fd, xmax, ymax)
-        except OSError as e:
-            log(f"device error: {e}")
+            err = "no touchscreen node found"
+        else:
+            fd = None
             try:
-                os.close(fd)
-            except Exception:
-                pass
-            time.sleep(5)
-        except Exception:
-            with open(CRASH_LOG, "a") as f:
-                f.write(time.strftime("[%H:%M:%S] "))
-                import traceback
-                traceback.print_exc(file=f)
-            time.sleep(5)
+                fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            except PermissionError:
+                msg = (f"cannot read {node}: needs 'input' group membership "
+                       "(README → Optional features) — stopping")
+                log(msg)
+                print("touch-cursor: " + msg, file=sys.stderr)
+                notify("Tablet double-tap cursor is off",
+                       "Cannot read the touchscreen: add yourself to the "
+                       "'input' group (see the Tablet Companion README).")
+                sys.exit(EXIT_NO_ACCESS)
+            except OSError as e:
+                err = f"device error: {e}"
+            else:
+                try:
+                    _, xmax = abs_range(fd, ABS_X)
+                    _, ymax = abs_range(fd, ABS_Y)
+                    log(f"listening {node} xmax={xmax} ymax={ymax}")
+                    last_err, delay = None, 5
+                    watch(fd, xmax, ymax)
+                    err = "device closed"
+                except OSError as e:
+                    err = f"device error: {e}"
+                except Exception:
+                    err = "crash (see touch-cursor-crash.log)"
+                    with open(CRASH_LOG, "a") as f:
+                        f.write(time.strftime("[%H:%M:%S] "))
+                        import traceback
+                        traceback.print_exc(file=f)
+                finally:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        # Log only when the error changes; back off while it repeats.
+        if err != last_err:
+            log(err)
+            last_err, delay = err, 5
+        else:
+            delay = min(delay * 2, 60)
+        time.sleep(delay)
 
 
 main()

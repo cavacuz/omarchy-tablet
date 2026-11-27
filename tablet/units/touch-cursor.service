@@ -7,6 +7,9 @@ Type=simple
 ExecStart=/usr/bin/python3 %h/.config/hypr/scripts/touch-cursor.py
 Restart=always
 RestartSec=3
+# Exit 77 = the touchscreen is unreadable ('input' group missing): stop
+# instead of retrying; tablet-services.sh retries on the next shell load.
+RestartPreventExitStatus=77
 
 [Install]
 WantedBy=default.target

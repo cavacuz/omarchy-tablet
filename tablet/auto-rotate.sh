@@ -18,14 +18,20 @@ LOCK="$HOME/.local/state/omarchy/toggles/hypr/rotate-lock"
 source "$(dirname "${BASH_SOURCE[0]}")/tablet-devices.sh"
 MONITOR="$TABLET_OUTPUT"
 FINGER="$TABLET_FINGER"
-LOG="$HOME/.local/state/omarchy/auto-rotate.log"
-# Private per-user log, no-follow: a planted symlink at the path or a
-# non-regular file must never redirect appends (marketplace security
-# review rule, applied 2026-09-11). Owner-checked, 700 dir.
-mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
-chmod 700 "$(dirname "$LOG")" 2>/dev/null || true
+# Private per-user log in the plugin's OWN state dir (0.3.6 and older
+# logged to — and chmod'ed — Omarchy's shared ~/.local/state/omarchy;
+# issue #1). No-follow: a planted symlink at the path or a non-regular
+# file must never redirect appends (marketplace security review rule,
+# applied 2026-09-11). 700 dir, capped at 512 KiB (one .1 copy kept).
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tablet-companion/logs"
+LOG="$LOG_DIR/auto-rotate.log"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+chmod 700 "$LOG_DIR" 2>/dev/null || true
 if [[ -L "$LOG" ]] || { [[ -e "$LOG" ]] && [[ ! -f "$LOG" ]]; }; then
   rm -f "$LOG" 2>/dev/null || true
+fi
+if [[ -f "$LOG" ]] && (( $(stat -c %s "$LOG" 2>/dev/null || echo 0) > 524288 )); then
+  mv -f "$LOG" "$LOG.1" 2>/dev/null || true
 fi
 
 resolve_sig() {

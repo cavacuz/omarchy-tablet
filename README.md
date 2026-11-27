@@ -54,8 +54,10 @@ deploy marker records the manifest version; running services are
 restarted onto the new files). On every shell load it keeps the
 services whose dependencies are present enabled — the optional ones
 (see *Optional features*) switch on once their package is installed.
-No manual setup is needed on a stock Omarchy. If the plugin was added
-without `--enable`:
+No manual setup is needed on a stock Omarchy. The first deploy sends one
+notification saying what was set up and how to remove it (run
+`tablet-companion-uninstall` before `omarchy plugin remove` — see
+*Restore / safety*). If the plugin was added without `--enable`:
 
 ```bash
 omarchy plugin enable cavacuz.tablet
@@ -99,6 +101,8 @@ Tested hardware and how to add your own: see
 - Core dependencies — all shipped by a stock Omarchy install, so the
   standard `omarchy plugin add … --enable` path needs no manual setup:
   `wtype`, `python-gobject`, `gtk4`, `gtk4-layer-shell`, `jq`
+  (the double-tap cursor, auto-rotate and gestures are optional — see
+  *Optional features*)
 - **Conflicts:** display-layout managers that re-apply a remembered
   layout undo auto-rotation. **Better Displays Pro**
   (`io.github.dragosol.better-displays-pro`) restores transform 0 within
@@ -109,16 +113,29 @@ Tested hardware and how to add your own: see
 
 ### Optional features
 
-Two features need a package that stock Omarchy does not ship. The plugin
+Three features need something stock Omarchy does not provide. The plugin
 installs and works without them; each switches on by itself at the next
-shell load once its package is present (or run
+shell load once its requirement is met (or run
 `~/.config/hypr/scripts/tablet-services.sh`). Until then its service
 stays disabled — no restart loops.
 
-| Feature | Needs | Install (optional) |
+| Feature | Needs | How to enable (optional) |
 |---|---|---|
+| Double-tap cursor | membership in the `input` group (reads the raw touchscreen device) | `sudo usermod -aG input $USER`, then log out and back in |
 | Auto-rotate | `iio-sensor-proxy` (`monitor-sensor`) | `sudo pacman -S iio-sensor-proxy` (the standalone `install.sh` without `--no-sudo` does this for you) |
-| Touch gestures | `lisgd` + membership in the `input` group (lisgd reads the raw touchscreen device) | AUR only — never auto-installed (the installer never pulls from the mutable AUR): `yay -S lisgd` or your AUR helper, then `sudo usermod -aG input $USER` and log out and back in |
+| Touch gestures | `lisgd` + membership in the `input` group | AUR only — never auto-installed (the installer never pulls from the mutable AUR): `yay -S lisgd` or your AUR helper, plus the `input` group as above |
+
+**About the `input` group.** `/dev/input/event*` nodes are readable only
+by root and the `input` group. Joining it lets the double-tap cursor and
+lisgd read the touchscreen — and it also lets **any program you run read
+every raw input device, keystrokes included**. That is the same access a
+keylogger needs, so only join it if you are comfortable with that
+tradeoff. The plugin never adds you to the group. Without it, the
+on-screen keyboard, tablet mode, auto-rotate and the bar widget all work;
+the services that need the group stay off, and if one is started anyway
+it sends one notification and stops instead of retrying.
+`tablet-verify.sh` reports whether the group is active and whether the
+running services can actually read the touchscreen.
 
 ## Usage
 
@@ -169,7 +186,14 @@ Device names vary per convertible, so nothing is hardcoded:
 - **Overrides:** if detection guesses wrong on your hardware, pin names
   in `~/.config/hypr/tablet-devices.conf` (created as a commented
   template on install; it always wins). Find candidate names with
-  `hyprctl devices`.
+  `hyprctl devices`. The file is parsed, not sourced: only plain
+  `TABLET_FINGER="…"` / `TABLET_OUTPUT` / `TABLET_KBD` / `TABLET_PAD`
+  lines are read (shell syntax such as `$(…)` or variables is no longer
+  evaluated, since 0.3.7).
+- Every device name — detected or pinned — must match
+  `[A-Za-z0-9._:-]+`; anything else is ignored, because the names are
+  placed inside `hyprctl eval` Lua strings and the generated
+  `tablet-devices.lua`.
 
 ## Health check
 
@@ -227,13 +251,22 @@ list).
   file). To undo a specific file: copy the `.bak` back, then
   `hyprctl reload` (+ `systemctl --user restart` for services).
 - Owned-file wiring is additive only; your own Hyprland content is
-  never rewritten.
+  never rewritten. In `bindings.lua` the plugin owns only the lines
+  between `-- BEGIN tablet-companion keybindings` and
+  `-- END tablet-companion keybindings`; saving keybindings from the bar
+  widget rewrites only that block, backs up `bindings.lua` first, and
+  accepts only `SUPER`/`SHIFT`/`CTRL`/`ALT` plus one key name. Lines you
+  wrote yourself are kept even when they call the same scripts.
+  (Versions up to 0.3.6 wrote unmarked lines; 0.3.7 moves exactly those
+  lines into the block on update.)
 - To remove the stack: run `tablet-companion-uninstall` (deployed to
   `~/.config/hypr/scripts/`). It stops and removes the units, the
   post-update hook, and every installed file, strips only the plugin's
   own additive wiring (backed up, syntax-checked), and keeps your
   `bindings.lua` user content intact. Then `omarchy plugin remove
-  cavacuz.tablet` to drop the bar widget. Note: Omarchy ships no OSK,
+  cavacuz.tablet` to drop the bar widget. **Run the uninstaller first:**
+  `omarchy plugin remove` alone deletes only the plugin folder, so the
+  services, hook and wiring would stay behind. Note: Omarchy ships no OSK,
   so after removal there is no on-screen keyboard unless you install an
   alternative first (e.g. `sudo pacman -S squeekboard`, then set
   `OSK_BACKEND=squeekboard`) — or keep this stack installed and just

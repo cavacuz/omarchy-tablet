@@ -6,6 +6,8 @@ After=default.target
 # and the restart attempt exited 0 during the gap). The script exits 0
 # by design when no node is found, so on-failure never retried. Retry
 # unbounded until the device reappears.
+# Exit 77 = needs user action (lisgd missing, no 'input' group access):
+# do not restart; tablet-services.sh retries on the next shell load.
 StartLimitIntervalSec=0
 
 [Service]
@@ -13,6 +15,7 @@ Type=simple
 ExecStart=%h/.config/hypr/scripts/touch-gestures.sh
 Restart=always
 RestartSec=10
+RestartPreventExitStatus=77
 
 [Install]
 WantedBy=default.target
